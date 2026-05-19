@@ -16,7 +16,7 @@ class PCMStreamModule : Module() {
 
   private var audioRecord: AudioRecord? = null
   private var aec: AcousticEchoCanceler? = null
-  private var isRecording = false
+  @Volatile private var isRecording = false
   private var recordingThread: Thread? = null
 
   // 初始化播放器
@@ -209,11 +209,16 @@ class PCMStreamModule : Module() {
 
   private fun stopRecordingInternal() {
     isRecording = false
-    recordingThread?.interrupt()
-    recordingThread = null
     try { aec?.release() } catch (_: Throwable) {}
     aec = null
     try { audioRecord?.stop() } catch (_: Throwable) {}
+    recordingThread?.interrupt()
+    try {
+      recordingThread?.join(500)
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+    }
+    recordingThread = null
     try { audioRecord?.release() } catch (_: Throwable) {}
     audioRecord = null
   }

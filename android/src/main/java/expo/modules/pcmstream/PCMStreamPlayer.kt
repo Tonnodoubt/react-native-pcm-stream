@@ -413,6 +413,9 @@ class PCMStreamPlayer(
                 // 协程取消时安全退出
                 android.util.Log.d("PCMStreamPlayer", "⏹️ 播放协程被取消")
             } catch (e: Throwable) {
+                isPlaying = false
+                currentState = PlaybackState.IDLE
+                listener?.onAmplitudeUpdate(0.0)
                 e.printStackTrace()
                 listener?.onError(e)
             }
@@ -489,8 +492,7 @@ class PCMStreamPlayer(
 
         // 如果是完成状态，收到新数据则重新开始
         if (currentState == PlaybackState.COMPLETED) {
-            currentState = PlaybackState.IDLE
-            isPlaying = false
+            resetPlaybackSession(flushAudioTrack = true)
             android.util.Log.d("PCMStreamPlayer", "🔄 收到新数据，重置完成状态")
         }
 
@@ -532,10 +534,32 @@ class PCMStreamPlayer(
                 // ===== 更新已写入字节数（用于播放完成检测） =====
                 totalBytesWritten += written
                 updatePlayedBytesFromAudioTrack()
-            } else {
+            } else if (written == 0) {
                 // write 返回 0 或负值时短暂休眠避免死循环
                 Thread.sleep(5)
+            } else {
+                throw IllegalStateException("AudioTrack.write failed: $written")
             }
+        }
+    }
+
+    private fun resetPlaybackSession(flushAudioTrack: Boolean) {
+        isPlaying = false
+        currentState = PlaybackState.IDLE
+        lastAppendTimeMs = 0L
+        totalBytesAppended = 0L
+        totalBytesPlayed = 0L
+        totalBytesWritten = 0L
+        lastProgressReportTimeMs = 0L
+        clearAmplitudeHistory()
+        if (flushAudioTrack) {
+            try {
+                audioTrack?.pause()
+                audioTrack?.flush()
+            } catch (_: Throwable) {}
+        }
+        while (!bufferChannel.isEmpty) {
+            bufferChannel.tryReceive().getOrNull()
         }
     }
 
@@ -563,38 +587,19 @@ class PCMStreamPlayer(
     fun stopAndReset() {
         if (currentState == PlaybackState.IDLE) return
 
-        isPlaying = false
-        currentState = PlaybackState.IDLE
-        lastAppendTimeMs = 0L
-
-        // ===== 重置播放时间统计 =====
         val finalPlayedDuration = getPlayedDuration()
         val finalTotalDuration = getTotalDuration()
         android.util.Log.d("PCMStreamPlayer",
             "⏹️ 播放停止 - 最终统计: 播放 %.2f / %.2f 秒".format(
                 finalPlayedDuration, finalTotalDuration))
 
-        totalBytesAppended = 0L
-        totalBytesPlayed = 0L
-        totalBytesWritten = 0L
-        lastProgressReportTimeMs = 0L
-        clearAmplitudeHistory()
-
         amplitudeJob?.cancel()
         amplitudeJob = null
         playbackJob?.cancel()
         playbackJob = null
 
-        audioTrack?.pause()
-        try { audioTrack?.flush() } catch (_: Throwable) {}
+        resetPlaybackSession(flushAudioTrack = true)
         listener?.onAmplitudeUpdate(0.0)
-
-        // 清空 channel（无阻塞清空）
-        scope.launch {
-            while (!bufferChannel.isEmpty) {
-                bufferChannel.tryReceive().getOrNull()
-            }
-        }
 
         android.util.Log.d("PCMStreamPlayer", "⏹️ 播放已停止并重置")
     }
